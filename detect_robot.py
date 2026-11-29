@@ -222,8 +222,19 @@ def detect_sequence3D_roi(image_pairs, calib_path="stereo_calibration.json", bac
 
 
 # def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration.json"):
-def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration.json", partial_ratio=0.9, min_visible=0.25, background=None):
-    calib = load_calibration(calib_path)
+def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration.json", partial_ratio=0.9, min_visible=0.25, background=None,
+                                     detector=None, on_frame=None, show=True, num_disparities=128):
+    """Optional hooks (the defaults keep the original behaviour):
+    detector: replaces detect(); same call signature, must return (box, mask). Used to plug
+              in optical flow (flow_detect.py) while keeping this exact tracking logic.
+    on_frame: called once per frame with a dict (frame index, box, update status, measured,
+              predicted and filtered XYZ), so evaluate.py can compute metrics and plots.
+    show:     False runs headless (no windows), for batch evaluation.
+    num_disparities: SGBM search range. 48 instead of 128 gives depth ~10 frames sooner when the
+              robot enters from the left edge (see load_calibration).
+    """
+    detector = detect if detector is None else detector
+    calib = load_calibration(calib_path, num_disparities)
     kf = Kalman3D()
 
     pairs = iter(image_pairs)
@@ -234,13 +245,15 @@ def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration
     erode_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
     small_stable_streak = 0
 
-    for img_l, img_r in pairs:
+    for frame_idx, (img_l, img_r) in enumerate(pairs):
         rect_l, _ = compute_rectified_image(img_l, img_r, calib)
         output = rect_l.copy()
         ### PREDICT KALMAN ###
         kxyz, kP = kf.predict()
         #####################
-        box, mask = detect(rect_l, background, diff_threshold=25, min_area=300, return_mask=True)
+        pred = kxyz[[0, 2, 4], 0].copy()
+        status, meas = "none", None
+        box, mask = detector(rect_l, background, diff_threshold=25, min_area=300, return_mask=True)
         if box is not None:
             x, y, w, h = box
             cv2.rectangle(output, (x, y), (x + w, y + h), (0, 0, 255), 3)
@@ -250,8 +263,10 @@ def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration
             xyz = depth_to_xyz(depth_roi, x + w / 2, y + h / 2, calib, mask=m)
 
             if xyz is None:
+                status = "no_depth"
                 print(f"detected at {box} but depth is unreliable there")
             else:
+                meas = tuple(xyz)
                 # w*Z and h*Z are the robot's size independent of distance; compare with the reference.
                 # Use the filter's PREDICTED depth for this test once it has one: the measured depth of
                 # a half-hidden robot is unreliable (SGBM picks up background next to the occluder's
@@ -263,6 +278,7 @@ def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration
                 partial_h = ref_hZ is not None and h * Zs < partial_ratio * ref_hZ
 
                 if not (partial_w or partial_h):
+                    status = "full"
                     small_stable_streak = 0
                     ### UPDATE KALMAN ###
                     kxyz, kP = kf.update(xyz, measurement_variance(xyz, calib))
@@ -281,10 +297,12 @@ def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration
                 else:
                     small_stable_streak = small_stable_streak + 1 if prev_w is not None and abs(w - prev_w) <= 3 else 0
                     if small_stable_streak >= 7:
+                        status = "reset"
                         ref_wZ = ref_hZ = None
                         small_stable_streak = 0
                         print("box stayed small, resetting the reference size")
                     elif w * Zs >= min_visible * ref_wZ and h * Zs >= min_visible * ref_hZ:
+                        status = "partial"
                         # Partially hidden: re-measure the centre from the robot's visible edge (same
                         # as in 2D) and back-project it at the PREDICTED depth. The measured depth is
                         # not trusted here, so Z gets a huge variance: this update corrects X and Y only
@@ -304,23 +322,29 @@ def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration
                         print(f"partial detection {box}, centre from visible edge: "
                               f"X={xyz[0]:.2f} Y={xyz[1]:.2f} m (Z not used, measured {Z_meas:.2f} m)")
                     else:
+                        status = "skip"
                         print("detection too small to trust, skipping Kalman update")
 
         prev_w = box[2] if box is not None else None
         kX, kY, kZ = kxyz[0, 0], kxyz[2, 0], kxyz[4, 0]
+        if on_frame is not None:
+            on_frame({"frame": frame_idx, "box": box, "status": status, "meas": meas,
+                      "pred": tuple(pred), "state": (kX, kY, kZ)})
         if kZ <= 0:
             # filter has no measurement yet (state starts at 0), nothing to project
-            cv2.imshow("3D detections (ROI), with Kalman ", output)
-            if cv2.waitKey(30) & 0xFF == ord('q'):
-                break
+            if show:
+                cv2.imshow("3D detections (ROI), with Kalman ", output)
+                if cv2.waitKey(30) & 0xFF == ord('q'):
+                    break
             continue
         print(f"Kalmanfilter at, X={kX:.2f} Y={kY:.2f} Z={kZ:.2f} m")
 
         if ref_wZ is None or ref_hZ is None:
             # reference size was just reset and hasn't been reseeded by a detection yet
-            cv2.imshow("3D detections (ROI), with Kalman ", output)
-            if cv2.waitKey(30) & 0xFF == ord('q'):
-                break
+            if show:
+                cv2.imshow("3D detections (ROI), with Kalman ", output)
+                if cv2.waitKey(30) & 0xFF == ord('q'):
+                    break
             continue
 
         u = calib["focal_px"] * kX / kZ + calib["cx"]
@@ -333,11 +357,13 @@ def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration
         cv2.putText(output, f"X={kX:.2f} Y={kY:.2f} Z={kZ:.2f} m", (10, 60),
                     cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
 
-        cv2.imshow("3D detections (ROI), with Kalman ", output)
-        if cv2.waitKey(30) & 0xFF == ord('q'):
-            break
+        if show:
+            cv2.imshow("3D detections (ROI), with Kalman ", output)
+            if cv2.waitKey(30) & 0xFF == ord('q'):
+                break
 
-    cv2.destroyAllWindows()    
+    if show:
+        cv2.destroyAllWindows()
 
 
 #THIS IS ONLY USED FOR DEBUGGING THRESHOLD VALUE

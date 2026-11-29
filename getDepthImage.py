@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 
-def load_calibration(calib_path):
+def load_calibration(calib_path, num_disparities=128):
     """Load the JSON written by runCalibration.py and build everything that only depends on it.
 
     The rectification maps and the stereo matcher are built here once, so call this once and pass
@@ -25,8 +25,10 @@ def load_calibration(calib_path):
     map_r = cv2.initUndistortRectifyMap(mat("K_right"), mat("D_right"), mat("R2"), mat("P2"), img_size, cv2.CV_32FC1)
 
     # With f = 660 px and B = 120.4 mm, depth = f*B/d gives about 0.62 m at d = 128 px, so this
-    # search range covers everything farther away than that. Raise it (in steps of 16) for closer objects
-    num_disparities = 128
+    # search range covers everything farther away than that. Raise it (in steps of 16) for closer objects.
+    # Trade-off: SGBM returns no disparity in the leftmost num_disparities columns, so a large
+    # value blinds the left edge of the image. The robot stays at Z = 3.9-15.9 m (5-20 px), so the
+    # robot tracker passes 48 (>= 1.7 m): depth for a robot entering from the left starts ~10 frames sooner
     block_size = 5
     matcher = cv2.StereoSGBM_create(
         minDisparity=0,
