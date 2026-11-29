@@ -186,7 +186,7 @@ def plot_trajectories(results, datasets, out_path, detectors, layout=(2, 2), fig
             track = np.array([r["state"] for r in recs if initialised(r)])
             if len(track):
                 ax.plot(track[:, 0], track[:, 2], color=COLORS[det], lw=2 if len(detectors) == 1 else 1.5,
-                        label=f"Kalman, {det}", zorder=2)
+                        label=f"Kalman, {det}", zorder=3 if det == "bgsub" else 2)
                 ax.plot(track[0, 0], track[0, 2], marker=MARKERS[det], ms=8, color=COLORS[det],
                         mec="white", mew=2, zorder=4)
         _style(ax, name, fontsize)
