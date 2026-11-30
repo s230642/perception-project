@@ -237,8 +237,19 @@ def detect_sequence3D_roi(image_pairs, calib_path="stereo_calibration.json", bac
     cv2.destroyAllWindows()
 
 
-def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration.json", partial_ratio=0.9, min_visible=0.25, background=None):
-    calib = load_calibration(calib_path)
+def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration.json", partial_ratio=0.9, min_visible=0.25, background=None,
+                                     detector=None, on_frame=None, show=True, num_disparities=128):
+    """Optional hooks (the defaults keep the original behaviour):
+    detector: replaces detect(); same call signature, must return (box, mask). Used to plug
+              in optical flow (flow_detect.py) while keeping this exact tracking logic.
+    on_frame: called once per frame with a dict (frame index, box, update status, measured,
+              predicted and filtered XYZ), so evaluate.py can compute metrics and plots.
+    show:     False runs headless (no windows), for batch evaluation.
+    num_disparities: SGBM search range. 48 instead of 128 gives depth ~10 frames sooner when the
+              robot enters from the left edge (see load_calibration).
+    """
+    detector = detect if detector is None else detector
+    calib = load_calibration(calib_path, num_disparities)
     kf = Kalman3D()
 
     pairs = iter(image_pairs)
@@ -249,21 +260,29 @@ def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration
     erode_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
     small_stable_streak = 0
 
+    # status names reported to on_frame (evaluate.py counts these)
+    STATUS = {"full": "full", "partial": "partial", "reset needed": "reset", "small": "skip"}
+
     def draw_last_frame():
-        """Draw the previous pass's frame with the filter as that pass left it. True if q was pressed."""
+        """Report and draw the previous pass's frame with the filter as that pass left it.
+        Returns "q-pressed" if q was pressed."""
         kX, kY, kZ = kxyz[0, 0], kxyz[2, 0], kxyz[4, 0]
+        if on_frame is not None and record is not None:
+            on_frame({**record, "state": (kX, kY, kZ)})
         kalman_box = label = None
         if kZ > 0:  # filter has a measurement (state starts at 0)
             print(f"Kalmanfilter at, X={kX:.2f} Y={kY:.2f} Z={kZ:.2f} m")
             if ref_wZ is not None:  # reference size not just reset
                 kalman_box = (*_project(kX, kY, kZ, calib), ref_wZ / kZ, ref_hZ / kZ)
                 label = f"X={kX:.2f} Y={kY:.2f} Z={kZ:.2f} m"
+        if not show:
+            return None
         return _draw_previous_frame("3D detections (ROI), with Kalman ", last_frame, kalman_box, label)
 
     # The previous pass's frame is drawn at the top of the next one, so the `continue`s below can't skip it
-    last_frame = None
+    last_frame = record = None
     kxyz = kf.state  # all zeros, so kZ = 0: nothing is printed or drawn on the first pass
-    for img_l, img_r in pairs:
+    for frame_idx, (img_l, img_r) in enumerate(pairs):
 
         prev_w = last_frame[1][2] if last_frame is not None and last_frame[1] is not None else None
         if draw_last_frame() == "q-pressed":
@@ -271,8 +290,10 @@ def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration
 
         rect_l, _ = compute_rectified_image(img_l, img_r, calib)
         kxyz, _ = kf.predict()
-        box, mask = detect(rect_l, background, diff_threshold=25, min_area=300, return_mask=True)
+        box, mask = detector(rect_l, background, diff_threshold=25, min_area=300, return_mask=True)
         last_frame = (rect_l, box)
+        record = {"frame": frame_idx, "box": box, "status": "none", "meas": None,
+                  "pred": tuple(kxyz[[0, 2, 4], 0])}
 
         if box is None: continue
 
@@ -282,13 +303,16 @@ def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration
         xyz = depth_to_xyz(depth_roi, x + w / 2, y + h / 2, calib, mask=m)
 
         if xyz is None:
+            record["status"] = "no_depth"
             print(f"detected at {box} but depth is unreliable there")
             continue
-            
+        record["meas"] = tuple(xyz)
+
         # _classify_box runs at the filter's PREDICTED depth once it has one
         Zs = kxyz[4, 0] if kxyz[4, 0] > 0 else xyz[2]
         detection_kind, centre, small_stable_streak  = _classify_box(box, ref_wZ, ref_hZ, Zs, *_project(kxyz[0, 0], kxyz[2, 0], Zs, calib),
                                                 small_stable_streak , prev_w, partial_ratio, min_visible)
+        record["status"] = STATUS[detection_kind]
         if detection_kind == "full":
             kxyz, _ = kf.update(xyz, measurement_variance(xyz, calib))
             X, Y, Z = xyz
@@ -311,7 +335,8 @@ def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration
     else:  # loop ran to the end (no q pressed): the final frame still needs drawing
         draw_last_frame()
 
-    cv2.destroyAllWindows()
+    if show:
+        cv2.destroyAllWindows()
 
 
 

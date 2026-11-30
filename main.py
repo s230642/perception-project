@@ -6,6 +6,7 @@ import cv2
 
 from detect_robot import detect_sequence , detect_sequence_WithKalman, detect_sequence3D, detect_sequence3D_roi, detect_sequence3D_roi_WithKalman
 from getDepthImage import get_depth_images, get_rectified_images, median_background
+from flow_detect import SparseFlowDetector, DenseFlowDetector
 
 def get_background(dataset_path, imagesAreRaw, calib_path):
     """Median background over the sequence, or None to fall back to the first frame (--background first)."""
@@ -67,6 +68,19 @@ def detect3D_roi_WithKalman(dataset_path, imagesAreRaw = True, calib_path="stere
 
     detect_sequence3D_roi_WithKalman(image_pairs, calib_path=calib_path, background=get_background(dataset_path, imagesAreRaw, calib_path))
 
+def _flow_tracker(detector_cls):
+    def task(dataset_path, imagesAreRaw=True, calib_path="stereo_calibration.json"):
+        """detect3D_roi_WithKalman with an optical-flow detector (flow_detect.py) in place of
+        background subtraction; same tracking logic, so the two are directly comparable."""
+        assert imagesAreRaw, "needs raw images, it rectifies internally per detection"
+        lefts = sorted(glob(f"{dataset_path}/left/*.png"))
+        rights = sorted(glob(f"{dataset_path}/right/*.png"))
+        image_pairs = ((cv2.imread(l), cv2.imread(r)) for l, r in zip(lefts, rights))
+        detect_sequence3D_roi_WithKalman(image_pairs, calib_path=calib_path,
+                                         background=get_background(dataset_path, imagesAreRaw, calib_path),
+                                         detector=detector_cls())
+    return task
+
 
 def produce_rectified(dataset_path, imagesAreRaw = True, calib_path="stereo_calibration.json"):
     """Rectify the raw dataset and save the pairs to output/rectified/<dataset>/left and /right."""
@@ -101,6 +115,8 @@ TASKS = {
     "detect3D": detect3D,
     "detect3D_roi": detect3D_roi,
     "detect3D_roi_WithKalman": detect3D_roi_WithKalman,
+    "detect3D_roi_WithKalman_flowSparse": _flow_tracker(SparseFlowDetector),
+    "detect3D_roi_WithKalman_flowDense": _flow_tracker(DenseFlowDetector),
 }
 
 
