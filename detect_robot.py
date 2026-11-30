@@ -13,7 +13,24 @@ def detect(frame, background, diff_threshold=100, min_area=100, return_mask=Fals
 
     gray = cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY)
     _, mask = cv2.threshold(gray, diff_threshold, 255, cv2.THRESH_BINARY)
+    return _mask_to_box(mask, min_area, return_mask)
 
+
+#Wojciech's signed detector (from better-detection): same as detect, but uses the signed difference
+#instead of absdiff and keeps only pixels that got DARKER than the background. The robot covering the
+#scene mostly darkens it, while lighting drift and the "ghost" left where the robot stood in the
+#background frame brighten it, so those get rejected. Helps most with --background first; the cost is
+#that the robot's bright parts (yellow bumper, lit screens) are dropped too, which can split the box.
+#Same call signature as detect, so it plugs into the trackers as detector=detect_signed.
+def detect_signed(frame, background, diff_threshold=100, min_area=100, return_mask=False):
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.int16)
+    bg_gray = cv2.cvtColor(background, cv2.COLOR_BGR2GRAY).astype(np.int16)
+    mask = ((gray - bg_gray) < -diff_threshold).astype(np.uint8) * 255
+    return _mask_to_box(mask, min_area, return_mask)
+
+
+def _mask_to_box(mask, min_area, return_mask):
+    """Clean up a foreground mask and return the bounding box of its biggest blob (or None)."""
     open_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, open_kernel, iterations=1)
 

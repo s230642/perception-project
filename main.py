@@ -4,7 +4,7 @@ from glob import glob
 import numpy as np
 import cv2
 
-from detect_robot import detect_sequence , detect_sequence_WithKalman, detect_sequence3D, detect_sequence3D_roi, detect_sequence3D_roi_WithKalman
+from detect_robot import detect_sequence , detect_sequence_WithKalman, detect_sequence3D, detect_sequence3D_roi, detect_sequence3D_roi_WithKalman, detect_signed
 from getDepthImage import get_depth_images, get_rectified_images, median_background
 from flow_detect import SparseFlowDetector, DenseFlowDetector
 
@@ -68,17 +68,18 @@ def detect3D_roi_WithKalman(dataset_path, imagesAreRaw = True, calib_path="stere
 
     detect_sequence3D_roi_WithKalman(image_pairs, calib_path=calib_path, background=get_background(dataset_path, imagesAreRaw, calib_path))
 
-def _flow_tracker(detector_cls):
+def _tracker_with(make_detector):
+    """make_detector() returns the detector to use; called per run, so stateful (flow) detectors start fresh."""
     def task(dataset_path, imagesAreRaw=True, calib_path="stereo_calibration.json"):
-        """detect3D_roi_WithKalman with an optical-flow detector (flow_detect.py) in place of
-        background subtraction; same tracking logic, so the two are directly comparable."""
+        """detect3D_roi_WithKalman with another detector (optical flow from flow_detect.py, or the signed
+        background difference) in place of detect(); same tracking logic, so they are directly comparable."""
         assert imagesAreRaw, "needs raw images, it rectifies internally per detection"
         lefts = sorted(glob(f"{dataset_path}/left/*.png"))
         rights = sorted(glob(f"{dataset_path}/right/*.png"))
         image_pairs = ((cv2.imread(l), cv2.imread(r)) for l, r in zip(lefts, rights))
         detect_sequence3D_roi_WithKalman(image_pairs, calib_path=calib_path,
                                          background=get_background(dataset_path, imagesAreRaw, calib_path),
-                                         detector=detector_cls())
+                                         detector=make_detector())
     return task
 
 
@@ -115,8 +116,9 @@ TASKS = {
     "detect3D": detect3D,
     "detect3D_roi": detect3D_roi,
     "detect3D_roi_WithKalman": detect3D_roi_WithKalman,
-    "detect3D_roi_WithKalman_flowSparse": _flow_tracker(SparseFlowDetector),
-    "detect3D_roi_WithKalman_flowDense": _flow_tracker(DenseFlowDetector),
+    "detect3D_roi_WithKalman_signed": _tracker_with(lambda: detect_signed),
+    "detect3D_roi_WithKalman_flowSparse": _tracker_with(SparseFlowDetector),
+    "detect3D_roi_WithKalman_flowDense": _tracker_with(DenseFlowDetector),
 }
 
 

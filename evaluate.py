@@ -14,6 +14,7 @@ Outputs per-frame CSVs, summary.csv/.md and trajectory plots in --out.
 
     python evaluate.py                                   # all 4 sequences, all detectors
     python evaluate.py --datasets data/2_obstacle --detectors bgsub flow_sparse
+    python evaluate.py --detectors bgsub signed --background first --out results_first
 """
 import argparse
 import contextlib
@@ -27,7 +28,7 @@ from multiprocessing import Pool
 import cv2
 import numpy as np
 
-from detect_robot import detect_sequence3D_roi_WithKalman
+from detect_robot import detect_sequence3D_roi_WithKalman, detect_signed
 from flow_detect import DenseFlowDetector, SparseFlowDetector
 from getDepthImage import median_background
 
@@ -37,23 +38,26 @@ DETECTORS = {
     "bgsub": lambda: None,                 # None = the tracker's default detect()
     "flow_sparse": SparseFlowDetector,
     "flow_dense": DenseFlowDetector,
+    "signed": lambda: detect_signed,       # only pixels that got darker than the background
 }
 UPDATED = ("full", "partial")
 
-# categorical slots 1-3 (blue, orange, aqua), validated for CVD; fixed per detector, never cycled
-COLORS = {"bgsub": "#257de0", "flow_sparse": "#f47230", "flow_dense": "#00b894"}
-MARKERS = {"bgsub": "o", "flow_sparse": "s", "flow_dense": "^"}
+# categorical slots 1-4 (blue, orange, aqua, yellow); fixed per detector, never cycled. Slots 1-3 are
+# CVD-safe together; yellow and orange are close, so compare signed against bgsub rather than all four
+COLORS = {"bgsub": "#257de0", "flow_sparse": "#f47230", "flow_dense": "#00b894", "signed": "#f2a600"}
+MARKERS = {"bgsub": "o", "flow_sparse": "s", "flow_dense": "^", "signed": "D"}
 
 
-def run(dataset, detector_name, calib_path="stereo_calibration.json", num_disparities=128):
-    """Run the tracker headless on one sequence; returns (per-frame records, seconds)."""
+def run(dataset, detector_name, calib_path="stereo_calibration.json", num_disparities=128, background_mode="median"):
+    """Run the tracker headless on one sequence; returns (per-frame records, seconds).
+    background_mode: "median" over the sequence, or "first" = the tracker uses the first frame."""
     cv2.setNumThreads(1)
     lefts = sorted(glob(f"{dataset}/left/*.png"))
     rights = sorted(glob(f"{dataset}/right/*.png"))
     pairs = ((cv2.imread(l), cv2.imread(r)) for l, r in zip(lefts, rights))
     records = []
     with contextlib.redirect_stdout(io.StringIO()):          # the tracker prints every frame
-        background = median_background(dataset, calib_path)
+        background = median_background(dataset, calib_path) if background_mode == "median" else None
         t0 = time.perf_counter()
         detect_sequence3D_roi_WithKalman(pairs, calib_path=calib_path, background=background,
                                          detector=DETECTORS[detector_name](),
@@ -64,8 +68,8 @@ def run(dataset, detector_name, calib_path="stereo_calibration.json", num_dispar
 
 
 def _job(args):
-    dataset, det, num_disparities = args
-    records, seconds = run(dataset, det, num_disparities=num_disparities)
+    dataset, det, num_disparities, background_mode = args
+    records, seconds = run(dataset, det, num_disparities=num_disparities, background_mode=background_mode)
     return dataset, det, records, seconds
 
 
@@ -205,6 +209,8 @@ def main():
     p.add_argument("--datasets", nargs="+", default=DATASETS)
     p.add_argument("--detectors", nargs="+", default=list(DETECTORS), choices=list(DETECTORS))
     p.add_argument("--out", default="results")
+    p.add_argument("--background", choices=["median", "first"], default="median",
+                   help="background for the subtraction detectors: median over the sequence, or the first frame")
     p.add_argument("--num-disparities", type=int, default=128, help="SGBM search range (multiple of 16)")
     p.add_argument("--plot-only", action="store_true", help="redraw the plots from the CSVs in --out")
     p.add_argument("--jobs", type=int, default=min(12, os.cpu_count()))
@@ -220,7 +226,7 @@ def main():
     jobs = [(ds, det) for ds in args.datasets for det in args.detectors]
     results, seconds = {}, {}
     with Pool(args.jobs) as pool:
-        for ds, det, recs, sec in pool.imap_unordered(_job, [(ds, det, args.num_disparities) for ds, det in jobs]):
+        for ds, det, recs, sec in pool.imap_unordered(_job, [(ds, det, args.num_disparities, args.background) for ds, det in jobs]):
             results[(ds, det)], seconds[(ds, det)] = recs, sec
             save_records(f"{args.out}/{os.path.basename(ds)}_{det}.csv", recs)
             print(f"done {ds} {det}: {len(recs)} frames in {sec:.0f} s")
