@@ -52,7 +52,8 @@ def _mask_to_box(mask, min_area, return_mask):
 
 def detect_sequence(image_set, background=None):
     frames = iter(image_set)
-    background = next(frames)
+    if background is None:
+        background = next(frames)
 
     for image in frames:
         box = detect(image, background, diff_threshold=25, min_area=300)
@@ -83,25 +84,33 @@ def _anchored_centre(lo, size, ref_size, pred_centre):
     return hi - ref_size / 2           # far edge visible, near side hidden
 
 
-def _draw_previous_frame(window, last_frame, kalman_box=None, label=None):
-    """Draw the detection (red), the Kalman estimate (green: centre u, v and size w, h in px) and a
-    label on a copy of the frame, and show it. last_frame: (frame, box), or None when there is no frame
-    yet (then nothing is drawn). Returns "q-pressed" if the user pressed q, else None."""
+def _draw_previous_frame(window, last_frame, kalman_box=None, label=None, detection_label=None):
+    """Draw the detection (red), the Kalman estimate (green: centre u, v and size w, h in px) and
+    their text on a copy of the frame, and show it. label: green text for the Kalman estimate.
+    detection_label: red text for the detection (e.g. its XYZ); when None and there is a detection_box,
+    its centre in px is shown. last_frame: (frame, detection_box), or None when there is no frame yet (then
+    nothing is drawn). Returns "q-pressed" if the user pressed q, else None."""
     if last_frame is None:
         return None
-    frame, box = last_frame
+    frame, detection_box = last_frame
     output = frame.copy()
-    if box is not None:
-        x, y, w, h = box
+    text_y = 30
+    if detection_box is not None:
+        x, y, w, h = detection_box
         cv2.rectangle(output, (x, y), (x + w, y + h), (0, 0, 255), 3)
+        if detection_label is None:
+            detection_label = f"u={x + w / 2:.0f} v={y + h / 2:.0f} px"
     if kalman_box is not None:
         u, v, w, h = kalman_box
-        cv2.putText(output, "The red box is detection. The green is Kalman.", (10, 30),
+        cv2.putText(output, "The red box is detection. The green is Kalman.", (10, text_y),
                     cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 5)
+        text_y += 30
         cv2.rectangle(output, (int(u - w / 2), int(v - h / 2)), (int(u + w / 2), int(v + h / 2)), (0, 255, 0), 3)
     if label is not None:
-        cv2.putText(output, label, (10, 60 if kalman_box is not None else 30),
-                    cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+        cv2.putText(output, f"Kalman:    {label}", (10, text_y), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+        text_y += 30
+    if detection_box is not None:
+        cv2.putText(output, f"Detection: {detection_label}", (10, text_y), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
     cv2.imshow(window, output)
     return "q-pressed" if cv2.waitKey(30) & 0xFF == ord('q') else None
 
@@ -214,7 +223,7 @@ def detect_sequence3D(rgbd_frames, calib_path="stereo_calibration.json", backgro
                 print(f"detected at {box}, X={X:.2f} Y={Y:.2f} Z={Z:.2f} m")
                 label = f"X={X:.2f} Y={Y:.2f} Z={Z:.2f} m"
 
-        if _draw_previous_frame("3D detections", (rgb, box), label=label) == "q-pressed":
+        if _draw_previous_frame("3D detections", (rgb, box), detection_label=label) == "q-pressed":
             break
 
     cv2.destroyAllWindows()
@@ -248,7 +257,7 @@ def detect_sequence3D_roi(image_pairs, calib_path="stereo_calibration.json", bac
                 print(f"detected at {box}, X={X:.2f} Y={Y:.2f} Z={Z:.2f} m")
                 label = f"X={X:.2f} Y={Y:.2f} Z={Z:.2f} m"
 
-        if _draw_previous_frame("3D detections (ROI)", (rect_l, box), label=label) == "q-pressed":
+        if _draw_previous_frame("3D detections (ROI)", (rect_l, box), detection_label=label) == "q-pressed":
             break
 
     cv2.destroyAllWindows()
@@ -294,7 +303,9 @@ def detect_sequence3D_roi_WithKalman(image_pairs, calib_path="stereo_calibration
                 label = f"X={kX:.2f} Y={kY:.2f} Z={kZ:.2f} m"
         if not show:
             return None
-        return _draw_previous_frame("3D detections (ROI), with Kalman ", last_frame, kalman_box, label)
+        meas = record["meas"] if record is not None else None
+        detection_label = f"X={meas[0]:.2f} Y={meas[1]:.2f} Z={meas[2]:.2f} m" if meas is not None else None
+        return _draw_previous_frame("3D detections (ROI), with Kalman ", last_frame, kalman_box, label, detection_label)
 
     # The previous pass's frame is drawn at the top of the next one, so the `continue`s below can't skip it
     last_frame = record = None

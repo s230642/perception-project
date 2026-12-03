@@ -41,16 +41,28 @@ CALIB = "stereo_calibration.json"  # calibration JSON path
 # tasks that show frames; produce_rectified / produce_RGBD only write files
 VIDEO_TASKS = [name for name in main.TASKS if not name.startswith("produce_")]
 
-METHOD_NAMES = {
-    "detect2D": "2D detection (background subtraction)",
-    "detect2D_WithKalman": "2D detection + 2D Kalman filter",
-    "detect3D": "3D detection (full-image depth)",
-    "detect3D_roi": "3D detection (depth in ROI only)",
-    "detect3D_roi_WithKalman": "3D detection (ROI) + Kalman filter",
-    "detect3D_roi_WithKalman_signed": "3D (ROI) + Kalman, signed background difference",
-    "detect3D_roi_WithKalman_flowSparse": "3D (ROI) + Kalman, sparse optical flow",
-    "detect3D_roi_WithKalman_flowDense": "3D (ROI) + Kalman, dense optical flow",
+METHOD_NAMES = {   # what is tracked and whether a Kalman filter is used
+    "detect2D": "2D tracking, no Kalman filter",
+    "detect2D_WithKalman": "2D tracking + 2D Kalman filter",
+    "detect3D": "3D tracking (full-image depth), no Kalman filter",
+    "detect3D_roi": "3D tracking (depth in ROI only), no Kalman filter",
+    "detect3D_roi_WithKalman": "3D tracking (depth in ROI) + Kalman filter",
+    "detect3D_roi_WithKalman_signed": "3D tracking (depth in ROI) + Kalman filter",
+    "detect3D_roi_WithKalman_flowSparse": "3D tracking (depth in ROI) + Kalman filter",
+    "detect3D_roi_WithKalman_flowDense": "3D tracking (depth in ROI) + Kalman filter",
 }
+
+def detection_name(method):
+    """The detector the task uses to find the robot in each frame."""
+    if method.endswith("_signed"):
+        return "signed background difference"
+    if method.endswith("_flowSparse"):
+        return "sparse optical flow"
+    if method.endswith("_flowDense"):
+        return "dense optical flow"
+    return "unsigned background subtraction"
+
+BACKGROUND_NAMES = {"median": "median of the sequence", "first": "first frame (no median)"}
 
 
 class VideoRecorder:
@@ -134,8 +146,13 @@ def produce_video():
         for dataset, method in zip(DATASETS, methods):
             name = os.path.basename(os.path.normpath(dataset))
             print(f"=== {name}: {method} ===")
-            recorder.title([(name, 1.6), (METHOD_NAMES.get(method, method), 1.0), (f"({method})", 0.7)],
-                           TITLE_SECONDS)
+            lines = [(name, 1.6),
+                     (METHOD_NAMES.get(method, method), 1.0),
+                     (f"Detection method: {detection_name(method)}", 1.0)]
+            background = "not used (optical flow)" if "flow" in method else BACKGROUND_NAMES[BACKGROUND]
+            lines.append((f"Background: {background}", 1.0))
+            lines.append((f"({method})", 0.7))
+            recorder.title(lines, TITLE_SECONDS)
             before = recorder.frames_written
             main.TASKS[method](dataset, imagesAreRaw=not RECTIFIED, calib_path=CALIB)
             if recorder.frames_written == before:
